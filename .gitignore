@@ -1,0 +1,7 @@
+.env
+wallet-service/.env
+wallet-service/node_modules/
+wallet-service/keystore/
+wallet-service/logs/
+*.key
+*.pem

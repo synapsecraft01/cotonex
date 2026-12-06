@@ -1,0 +1,333 @@
+================================================================================
+                    COTONEX — GUIDE COMPLET D'EXPLOITATION
+         (Fonctionnalités, Wallets, Frais, Maintenance & Mise en Production)
+================================================================================
+
+Ce document rassemble tout ce que tu dois savoir si tu reviens sur le projet
+après une longue période : architecture, commandes exactes, gestion des fonds,
+règles de frais, dépannage et checklist complète avant mise en production réelle.
+
+
+================================================================================
+1. VUE D'ENSEMBLE & ARCHITECTURE DES FICHIERS
+================================================================================
+
+Cotonex est une plateforme d'échange de cryptomonnaies Self-Custody composée de
+3 briques qui communiquent via MySQL (base "cotonex") :
+
+  1) LE SITE WEB PHP (Apache / XAMPP)
+     - index.php              : Page d'accueil + liste des marchés temps réel.
+     - trade.php              : Terminal de trading (carnet d'ordres, graphiques
+                                TradingView + 13 indicateurs, ordres Limite,
+                                Marché, Stop-limite, OCO).
+     - convert.php            : Conversion instantanée entre cryptos (graphique 24h
+                                + montant net reçu en direct, sans détail de frais).
+     - wallet.php             : Portefeuille multi-réseaux (dépôts avec QR code,
+                                suivi des confirmations, retraits avec 2FA).
+     - security.php           : Activation / désactivation 2FA TOTP (Google Auth).
+     - auth.php / logout.php  : Connexion / inscription (le 1er compte = admin).
+     - api.php                : API JSON consommée par le terminal, le wallet et
+                                la page Convertir.
+     - inc/config.php         : Charge le fichier racine ".env".
+     - inc/core.php           : Cœur métier : grand livre en partie double,
+                                moteur d'appariement, dépôts/retraits/conversions.
+     - inc/totp.php           : Double authentification RFC 6238.
+     - inc/layout.php         : En-tête, menu de navigation, pied de page.
+     - inc/admin.php          : Contrôle d'accès admin + pagination.
+
+  2) LE BACK-OFFICE ADMINISTRATION (réservé au rôle "admin")
+     - admin.php              : Vue d'ensemble, état des 4 services en ligne,
+                                garde-fou de prix, revenus nets (trading,
+                                retraits 0,1 %, conversions), passif clients.
+     - admin_custody.php      : Console Blockchain Self-Custody :
+                                * Soldes réels en direct sur la blockchain
+                                  (Hot Wallet, adresses à sweeper, Cold Wallet)
+                                * Preuve de réserves (Total on-chain - Passif BDD)
+                                * Frais réseau dynamiques ("Gas auto") + plafonds
+                                * Bascule retraits auto (hybride) / 100 % manuel
+                                * Configuration page Convertir (Mode Zéro Capital
+                                  vs Mode Pool Interne + % de marge + transfert
+                                  vers le pool de liquidité)
+                                * Suivi des dépôts & bouton "Relancer" le sweep.
+     - admin_withdrawals.php  : Validation / rejet des retraits (2FA requise),
+                                règlement manuel Cold Wallet (txid), retry/refund.
+     - admin_orders.php       : Liste des ordres et transactions du carnet.
+     - admin_users.php        : Liste des utilisateurs.
+     - admin_ledger.php       : Grand livre immuable + vérification SHA-256 +
+                                rapprochement des soldes (SIM / EXT).
+     - admin_audit.php        : Journal d'audit complet (actions, IP, dates).
+
+  3) LES DEUX SERVICES EN ARRIÈRE-PLAN (À LAISSER OUVERTS)
+     - engine.php             : Lancer via "start_engine.bat" (Windows) ou
+                                "start_engine.sh" (Linux).
+                                Traite séquentiellement la file "commands",
+                                met à jour les prix Binance et déclenche les stops.
+                                (Redémarre automatiquement en 3s si core.php change.)
+     - wallet-service/        : Lancer via "start_wallet.bat" (Windows) ou
+                                "start_wallet.sh" (Linux).
+                                Lance 3 processus séparés :
+                                * watcher.js : LECTURE SEULE (zéro clé privée).
+                                  Dérive les adresses de dépôt via XPUB / liste
+                                  publique SOL, scanne les blocs EVM/TRON/BTC/SOL,
+                                  met à jour les vrais frais de gas toutes les 60s
+                                  et expose l'API locale 127.0.0.1:3100.
+                                * signer.js  : Détient les Hot Wallets chiffrés.
+                                  Signe/diffuse les retraits approuvés, vérifie
+                                  les plafonds, expose l'API locale de swap
+                                  127.0.0.1:3101 (Mainnet Mode Zéro Capital).
+                                * sweeper.js : Rapatrie les dépôts des adresses
+                                  utilisateurs vers les Hot Wallets (avec envoi
+                                  automatique du gas minimal pour les tokens).
+
+
+================================================================================
+2. COMMANDES ESSENTIELLES (SI TU REVIENS PLUS TARD)
+================================================================================
+
+A) DÉMARRAGE QUOTIDIEN (tout est déjà installé)
+   1. Ouvrir XAMPP Control Panel -> démarrer Apache et MySQL.
+   2. Double-cliquer sur : start_engine.bat
+   3. Double-cliquer sur : start_wallet.bat
+   4. Vérifier sur http://localhost/cotonex/admin.php que les 4 voyants sont verts :
+      [Moteur d'ordres] [Watcher] [Signer] [Sweeper] -> EN LIGNE.
+
+B) INSTALLER LES DÉPENDANCES NODE.JS (sur un nouveau PC / serveur)
+   cd c:\xampp\htdocs\cotonex\wallet-service
+   npm install
+
+C) CRÉER LES WALLETS SELF-CUSTODY (À NE FAIRE QU'UNE SEULE FOIS !)
+   - Sur une installation NEUVE (crée EVM + TRON + BTC + SOL + .env) :
+     cd c:\xampp\htdocs\cotonex\wallet-service
+     npm run setup-wallets
+
+   - Pour AJOUTER TRON / BTC / SOL à une installation EVM déjà existante
+     SANS RIEN TOUCHER AUX FONDS EVM NI AU HOT WALLET EVM :
+     cd c:\xampp\htdocs\cotonex\wallet-service
+     npm run setup-multichain
+
+   - Pour TOUT RECRÉER À ZÉRO (DANGER : écrase les anciens keystores !
+     À n'utiliser que s'il y a 0 € dessus) :
+     npm run setup-wallets -- --force
+
+   IMPORTANT : Les phrases secrètes de 24 mots ne s'affichent QU'UNE SEULE FOIS
+   dans le terminal lors de l'exécution de la commande. Note-les immédiatement
+   sur papier et garde-les dans un coffre hors-ligne !
+
+D) INSTALLER OU METTRE À JOUR LA BASE DE DONNÉES MYSQL
+   (install.php et upgrade.php sont bloqués dans le navigateur par sécurité)
+   - Garder tes comptes/soldes existants et ajouter les nouvelles tables :
+     C:\xampp\php\php.exe c:\xampp\htdocs\cotonex\upgrade.php
+   - Tout effacer et repartir sur une base vierge :
+     C:\xampp\php\php.exe c:\xampp\htdocs\cotonex\install.php
+
+E) VÉRIFIER QUE TOUT EST SAIN (TESTS TECHNIQUES)
+   cd c:\xampp\htdocs\cotonex
+   node wallet-service/scripts/self-test.js
+
+
+================================================================================
+3. RÉSEAUX & ACTIFS SUPPORTÉS EN SELF-CUSTODY
+================================================================================
+
+  Réseau         | Famille | Actifs supportés       | Confirmations | Explorateur
+  ---------------+---------+------------------------+---------------+-------------------
+  BSC (BEP-20)   | evm     | BNB, USDT              | 12 blocs      | BscScan
+  ETH (ERC-20)   | evm     | ETH, USDT, LINK        | 12 blocs      | Etherscan
+  AVAX (C-Chain) | evm     | AVAX, USDT             | 12 blocs      | Snowtrace
+  TRX (TRC-20)   | tron    | TRX, USDT              | 19 blocs      | TronScan
+  BTC (SegWit)   | utxo    | BTC (tb1 / bc1)        | 2 blocs       | Mempool.space
+  SOL            | sol     | SOL                    | 32 slots      | Solana Explorer
+
+
+================================================================================
+4. ARCHITECTURE DES WALLETS & SÉCURITÉ DES FONDS
+================================================================================
+
+  [Adresse de dépôt utilisateur] ---> (Sweeper) ---> [Hot Wallet] ---> (Manuel) ---> [Cold Wallet]
+
+  1. DEPOSIT MASTER (wallet-service/keystore/deposit-master.json) :
+     - Génère une adresse unique par utilisateur pour chaque famille (EVM, TRON,
+       BTC, SOL).
+     - Le Watcher ne possède QUE la clé publique étendue (XPUB) ou la liste
+       publique (sol-addresses.json) : aucune clé privée n'est exposée.
+  2. HOT WALLET EVM (wallet-service/keystore/hot-wallet.json) +
+     HOT WALLET MULTI-CHAÎNES (wallet-service/keystore/hot-multichain.json) :
+     - Reçoivent les fonds consolidés par le Sweeper et paient les retraits.
+     - Protégés par plafonds dans admin_custody.php (Plafond / tx et Plafond / jour).
+  3. COLD WALLET (Ledger, Trezor, Safe multisig, hors-ligne) :
+     - Ne mets JAMAIS sa clé privée sur le serveur !
+     - Renseigne uniquement ses adresses publiques dans admin_custody.php pour
+       suivre les soldes réels dans la Preuve de réserves.
+     - Dès qu'une alerte s'affiche en haut d'admin_custody.php (Hot Wallet >
+       1,5 x plafond journalier), transfère le surplus vers ton Cold Wallet.
+
+
+================================================================================
+5. POINT CRITIQUE : LE MINUSCULE FOND DE GAS DE DÉPART (~1 à 2 $) POUR LES TOKENS
+================================================================================
+
+Quand un client dépose un actif NATIF (ETH, BNB, AVAX, SOL, TRX, BTC), il n'y a
+besoin d'aucun capital préalable : le Sweeper prélève le gas directement sur le
+montant reçu.
+
+EN REVANCHE, quand un client dépose un TOKEN (ex. USDT BEP-20, USDT ERC-20,
+USDT TRC-20, LINK), l'adresse de dépôt du client contient des USDT mais 0 ETH /
+0 BNB / 0 TRX pour payer les frais réseau de transfert vers le Hot Wallet !
+Le Sweeper va donc envoyer automatiquement un tout petit peu de gas depuis ton
+Hot Wallet vers cette adresse de dépôt, puis récupérer le token.
+
+=> CONSÉQUENCE PRATIQUE AU LANCEMENT :
+   Même avec "0 $ de liquidité", laisse l'équivalent de ~1 à 2 $ de gas natif
+   sur chacun de tes Hot Wallets actifs pour les tokens que tu ouvres :
+   - Sur BSC  : ~0.003 BNB (~2 $)
+   - Sur AVAX : ~0.05 AVAX (~2 $)
+   - Sur TRON : ~30 TRX (~5 $) (l'énergie TRC-20 coûte ~13-28 TRX)
+   - Sur ETH  : ~0.005 ETH (~15 $, si tu actives USDT ERC-20)
+   Ces frais de gas te sont ensuite REMBOURSÉS automatiquement par le client via
+   les "deposit_fee" prélevées lors de la confirmation du dépôt !
+
+
+================================================================================
+6. RÈGLES DES FRAIS & REVENUS DE LA PLATEFORME
+================================================================================
+
+  1) TRADING (Carnet P2P sur trade.php)
+     - Maker : 0,08 % (FEE_MAKER=0.0008 dans .env)
+     - Taker : 0,10 % (FEE_TAKER=0.001 dans .env)
+
+  2) DÉPÔTS BLOCKCHAIN
+     - Si "Gas auto" est coché dans admin_custody.php, le Watcher mesure le vrai
+       coût du gas on-chain toutes les 60s (21 000 gas en natif, 86 000 gas en
+       token ERC-20/BEP-20, energyFee sur TRON, sat/vB sur BTC, lamports sur SOL).
+     - Lors du crédit (après confirmations), ces frais réels sont déduits du
+       montant crédité à l'utilisateur et versés sur "treasury".
+
+  3) RETRAITS BLOCKCHAIN
+     - Formule : Frais total = Frais réseau réel (gas) + 0,10 % du montant
+       (FEE_WITHDRAW=0.001 dans .env).
+     - Mode Hybride (activable/désactivable dans admin_custody.php) :
+       * Sous "Plafond / tx" et "Plafond / jour" + 2FA valide -> envoi auto 24/7
+         par signer.js.
+       * Au-dessus (ou si mode 100 % manuel activé) -> validation admin requise
+         dans admin_withdrawals.php (avec 2FA ou TxID manuel Cold Wallet).
+
+  4) CONVERSIONS (convert.php — Solution évolutive)
+     - L'utilisateur voit UNIQUEMENT ce qu'il reçoit à la fin (montant net après
+       marge et éventuel coût réseau).
+     - Deux modes pilotables par toi dans admin_custody.php :
+       * Mode ZÉRO CAPITAL (external) :
+         - Sur Testnet : simulation optionnelle pour tester l'interface.
+         - Sur Mainnet : exécute le swap réel avec les fonds du client via
+           ParaSwap (même chaîne EVM) ou ChangeNOW (cross-chain si
+           CHANGENOW_API_KEY est renseignée dans .env).
+       * Mode POOL INTERNE (pool) :
+         - À activer par toi quand tu as accumulé ou déposé des liquidités sur
+           le compte "liquidity" (via le formulaire "Pool de liquidité" dans
+           admin_custody.php).
+         - Conversions instantanées (0,1 s, 0 gas), 100 % couvertes par tes
+           réserves réelles. Ta marge (%) est immédiatement versée sur "treasury".
+     - Le pourcentage de marge ("convert_fee_pct") est modifiable à tout moment
+       dans admin_custody.php.
+
+
+================================================================================
+7. COMMENT SAVOIR OÙ EST L'ARGENT & VÉRIFIER LA SOLVABILITÉ
+================================================================================
+
+Va dans Admin -> Blockchain / Self-Custody (admin_custody.php) :
+  - Tableau "Trésorerie réelle sur la blockchain (en direct)" : lit directement
+    les soldes sur les blockchains (Hot Wallet + Adresses de dépôt + Cold Wallet).
+  - Tableau "Solvabilité & Revenus réels (Preuve de réserves)" :
+      Excédent / Revenu réel = Total on-chain - Passif clients (BDD)
+    * Tant que c'est >= 0 ("Solvable"), 100 % des dépôts clients sont couverts.
+    * Tout excédent positif correspond à tes bénéfices nets réels sur la chaîne.
+  - Dans Admin -> Grand livre (admin_ledger.php), clique sur "Vérifier toute la
+    chaîne" pour contrôler l'intégrité cryptographique SHA-256 de toutes les
+    écritures comptables.
+
+
+================================================================================
+8. CHECKLIST OBLIGATOIRE AVANT MISE EN PRODUCTION (ARGENT RÉEL / MAINNET)
+================================================================================
+
+Ne lance JAMAIS en argent réel public sans vérifier chaque point ci-dessous :
+
+  [1] CONFIGURATION ".env"
+      - TEST_MODE=false
+      - DEMO_BONUS=0
+      - NETWORK_MODE=mainnet
+      - REQUIRE_2FA_WITHDRAW=true
+      - ALLOW_INSTALL=false
+      - SSL_VERIFY=true
+      - SECRET=... (généré aléatoirement, différent du placeholder)
+      - WALLET_API_SECRET=... (généré aléatoirement)
+      - DB_USER / DB_PASS : créer un utilisateur MySQL dédié avec mot de passe
+        fort (ne pas utiliser "root" sans mot de passe en production !).
+
+  [2] FOURNISSEURS RPC DÉDIÉS (CRITIQUE !)
+      Les RPC publics gratuits bloquent ou limitent les requêtes en production.
+      Renseigne des clés RPC payantes/fiables (Alchemy, Infura, QuickNode,
+      Chainstack, Helius, TronGrid Pro) dans ".env" pour :
+      - BSC_MAINNET_RPC
+      - ETH_MAINNET_RPC
+      - AVAX_MAINNET_RPC
+      - TRON_MAINNET_RPC + TRONGRID_API_KEY
+      - SOL_MAINNET_RPC
+      - BTC_MAINNET_API (Mempool.space pro ou ton propre nœud Bitcoin + Esplora)
+      - CHANGENOW_API_KEY (si tu utilises le mode Zéro Capital cross-chain)
+
+  [3] HÉBERGEMENT, HTTPS & SÉCURITÉ SERVEUR
+      - Servir le site UNIQUEMENT en HTTPS (certificat SSL valide / Nginx / Cloudflare).
+      - Activer le pare-feu (UFW / Windows Firewall) : n'ouvrir que 80/443.
+      - NE JAMAIS exposer les ports 3306 (MySQL), 3100 (Watcher), 3101 (Signer).
+      - Vérifier qu'Apache / Nginx INTERDIT l'accès HTTP aux fichiers/dossiers :
+        * .env
+        * wallet-service/
+        * sql/
+        * inc/
+        (Idéalement, déplacer wallet-service/ et .env en dehors du dossier web
+        public ou ajouter des règles Deny from all dans Apache/Nginx.)
+      - Supprimer ou renommer install.php après l'installation initiale.
+      - Changer le secret et ne jamais committer .env ni wallet-service/keystore/.
+
+  [4] WALLETS & COFFRE COLD WALLET
+      - Vérifier les 2 ou 3 phrases de 24 mots sauvegardées hors-ligne.
+      - Configurer ton Cold Wallet (Ledger / Safe multisig) dans admin_custody.php.
+      - Revoir à la baisse si besoin les plafonds "Plafond / tx" et "Plafond / jour"
+        dans admin_custody.php pour limiter le risque sur le Hot Wallet.
+      - Déposer le petit fond de gas (~1-2 $) sur BSC / AVAX / TRON si tokens actifs.
+      - Désactiver les réseaux que tu ne souhaites pas ouvrir au début
+        (décocher D et R dans admin_custody.php).
+
+  [5] SAUVEGARDES & CONFORMITÉ LÉGALE
+      - Automatiser une sauvegarde quotidienne (mysqldump) chiffrée de la base
+        "cotonex" vers un stockage externe sécurisé.
+      - Surveiller l'espace disque et la disponibilité des processus
+        (utiliser PM2, NSSM sur Windows Server, ou systemd sur Linux pour
+        relancer engine.php, watcher.js, signer.js, sweeper.js automatiquement).
+      - Vérifier les obligations légales (KYC / AML / enregistrement PSAN/VASP)
+        dans ton pays avant d'accepter les fonds du public.
+
+
+================================================================================
+9. DÉPANNAGE RAPIDE
+================================================================================
+
+- "Service wallet-service injoignable" :
+  -> Lance start_wallet.bat et vérifie qu'il tourne sans erreur.
+- "Le moteur est surchargé / hors ligne" :
+  -> Lance start_engine.bat et vérifie que MySQL est démarré dans XAMPP.
+- Les dépôts arrivent sur l'explorateur mais pas dans Cotonex :
+  -> Vérifie que l'adresse est bien dans deposit_addresses (l'utilisateur doit
+     avoir cliqué sur Déposer au moins une fois), vérifie les logs RPC dans
+     start_wallet.bat et les confirmations requises dans admin_custody.php.
+- Un sweep affiche "failed" dans admin_custody.php :
+  -> Lis la cause en survolant le badge rouge "failed" (souvent : gas natif
+     insuffisant sur le Hot Wallet pour un token ERC-20/TRC-20). Une fois le
+     Hot Wallet alimenté en gas, clique sur "Relancer".
+- Un retrait automatique est passé en "pending" :
+  -> Soit le montant dépasse "Plafond / tx" ou "Plafond / jour", soit le mode
+     "Validation 100 % manuelle" est activé dans admin_custody.php. Approuve-le
+     dans admin_withdrawals.php avec ton code 2FA.
+
+================================================================================

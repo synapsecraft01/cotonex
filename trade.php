@@ -1,0 +1,16 @@
+<?php require 'inc/core.php';require 'inc/layout.php';$u=me();
+$p=q('SELECT * FROM pairs WHERE id=? AND active=1',[(int)($_GET['pair']??0)])->fetch()?:q('SELECT * FROM pairs WHERE active=1 ORDER BY id LIMIT 1')->fetch();
+$all=q('SELECT id,base,quote,price_dec pd FROM pairs WHERE active=1')->fetchAll();head($p['base'].'/'.$p['quote'],$u,'trade');?>
+<div id="term" data-id="<?=$p['id']?>" data-base="<?=$p['base']?>" data-quote="<?=$p['quote']?>" data-pd="<?=$p['price_dec']?>" data-qd="<?=$p['qty_dec']?>" data-csrf="<?=csrf()?>" data-auth="<?=$u?1:0?>">
+<div class="bar panel"><div class="pn"><b><?=$p['base']?>/<?=$p['quote']?></b><small><?=h(q('SELECT name FROM assets WHERE symbol=?',[$p['base']])->fetch()['name'])?></small></div>
+<div><b id="last" class="big">–</b><small id="usd"></small></div><div><small>Variation 24 h</small><b id="chg">–</b></div><div><small>Haut 24 h</small><b id="hi">–</b></div><div><small>Bas 24 h</small><b id="lo">–</b></div><div class="hide-s"><small>Volume 24 h (<?=$p['base']?>)</small><b id="vb">–</b></div><div class="hide-s"><small>Volume 24 h (<?=$p['quote']?>)</small><b id="vq">–</b></div></div>
+<div class="book panel"><div class="bk"><h3>Carnet d'ordres</h3><select id="grp" aria-label="Regroupement des prix"></select></div><div class="hd"><span>Prix (<?=$p['quote']?>)</span><span>Quantité (<?=$p['base']?>)</span><span>Cumul</span></div><div id="asks"></div><div id="mid"></div><div id="bids"></div></div>
+<div class="chart panel"><div class="tb"><div class="seg sm" id="iv"><button data-v="1m">1m</button><button data-v="5m">5m</button><button data-v="15m" class="on">15m</button><button data-v="1h">1h</button><button data-v="4h">4h</button><button data-v="1d">1j</button></div>
+<div class="chips" id="ind"></div></div>
+<div id="ohlc" class="muted"></div><div id="main"></div><div id="sub"></div></div>
+<div class="pairs panel"><input id="ps" placeholder="Rechercher un marché"><div class="hd"><span>Marché</span><span>Prix</span><span>24 h</span></div><div id="pl"></div></div>
+<div class="form panel"><div class="seg sm" id="ty"><button data-v="limit" class="on">Limite</button><button data-v="market">Marché</button><button data-v="stop_limit">Stop-limite</button><button data-v="oco">OCO</button></div><div class="fx" id="fx"></div><p class="muted fee">Frais : maker <?=FEE_MAKER*100?> % · taker <?=FEE_TAKER*100?> % (prélevés sur l'actif reçu)</p></div>
+<div class="trades panel"><h3 id="trt">Transactions du marché</h3><div class="hd"><span>Prix</span><span>Quantité</span><span>Heure</span></div><div id="tr"></div></div>
+<div class="orders panel"><div class="seg sm" id="ot"><button data-v="open" class="on">Ordres ouverts</button><button data-v="hist">Historique des ordres</button><button data-v="tr">Mes transactions</button><button data-v="bal">Actifs</button></div><div class="scroll"><table id="ob"></table></div></div>
+</div><div id="cfg" class="modal" hidden></div><script>const PAIRS=<?=json_encode($all)?>;</script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script><script src="assets/market.js"></script><script src="assets/app.js"></script><?php foot();
